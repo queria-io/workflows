@@ -1,0 +1,62 @@
+name: npm release
+description: >-
+  Check a pnpm package, release it with semantic-release (tag v<version> and a
+  GitHub release from the Conventional Commits since the last tag), and stage
+  that version on npm. A staged version goes live only after a maintainer
+  approves it on npmjs.com (or with `npm stage approve`) with 2FA.
+
+# A composite action runs inside the caller's job, so npm trusted publishing
+# sees the caller's workflow (register that file on npmjs.com). The caller
+# checks out with full history and grants `contents: write` and
+# `id-token: write`.
+
+inputs:
+  working-directory:
+    description: Directory of the package (holds package.json and the semantic-release config)
+    default: "."
+  check:
+    description: Run `pnpm check` (lint and format) before the tests
+    default: "false"
+  github-token:
+    description: Token for tags and GitHub releases
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+      with:
+        package_json_file: ${{ inputs.working-directory }}/package.json
+    - uses: actions/setup-node@v5
+      with:
+        node-version: 24
+        cache: pnpm
+        cache-dependency-path: ${{ inputs.working-directory }}/pnpm-lock.yaml
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: pnpm install --frozen-lockfile
+    - if: inputs.check == 'true'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: pnpm check
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        pnpm typecheck
+        pnpm test
+    # The conventionalcommits preset reads `!` in the header as a breaking change
+    - shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: npx --yes -p semantic-release@25.0.9 -p conventional-changelog-conventionalcommits@9.3.1 semantic-release
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+    - name: Stage on npm
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        version=$(node -p "require('./package.json').version")
+        if [ "$version" = "0.0.0-semantic-release" ]; then
+          echo "No new release"
+          exit 0
+        fi
+        npx --yes npm@12.2.2 stage publish
